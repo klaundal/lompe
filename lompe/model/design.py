@@ -271,6 +271,7 @@ class Design(object):
         H = np.vstack((He, Hn, Hu))
 
         Ee, En = self.Ee_DF, self.En_DF # electric field design matrices
+#        E = np.vstack((Ee, En))
 
         # column vectors of conductance:
         SH = np.ravel(self.hall_conductance()    ).reshape((-1, 1))
@@ -283,6 +284,10 @@ class Design(object):
             + SP/(self.gH.R*stheta) * (self.gH.Dn_J.dot(Ee * stheta) - self.gH.De_J.dot(En)) \
             - self.gH.Dn_J.dot(SH) * En * self.gH.hemisphere \
             - self.gH.De_J.dot(SH) * Ee * self.gH.hemisphere
+#        c = - self.gH.Dn_J.dot(SP) * Ee + self.gH.De_J.dot(SP) * En \
+#            + SP*self.gH.curl_J.dot(E) \
+#            - self.gH.Dn_J.dot(SH) * En * self.gH.hemisphere \
+#            - self.gH.De_J.dot(SH) * Ee * self.gH.hemisphere
 
         if return_poles:
             return self.QiA.dot(c)

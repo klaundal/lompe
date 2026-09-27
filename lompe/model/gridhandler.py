@@ -43,8 +43,8 @@ class GridHandler(object):
         self.grid_d = None
         
         # Gradient and divergence matrices for inner and outer grid:
-        self._De_J, self._Dn_J, self._Ddiv_J = None, None, None
-        self._De_E, self._Dn_E, self._Ddiv_E = None, None, None
+        self._De_J, self._Dn_J, self._Ddiv_J, self._curl_J = None, None, None, None
+        self._De_E, self._Dn_E, self._Ddiv_E, self._curl_E = None, None, None, None
 
         self._A_J, self._A_E = None, None
 
@@ -194,6 +194,12 @@ class GridHandler(object):
         return self._Ddiv_J
     
     @property
+    def curl_J(self):
+        if self._curl_J is None:
+            self._curl_J = self.grid_J.curl()
+        return self._curl_J
+    
+    @property
     def De_E(self):
         if self._De_E is None:
             self._De_E, self._Dn_E = self.grid_E.get_Le_Ln()
@@ -210,4 +216,10 @@ class GridHandler(object):
         if self._Ddiv_E is None:
             self._Ddiv_E = self.grid_E.divergence()
         return self._Ddiv_E
+    
+    @property
+    def curl_E(self):
+        if self._curl_E is None:
+            self._curl_E = self.grid_E.curl()
+        return self._curl_E
         

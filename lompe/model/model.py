@@ -233,7 +233,7 @@ class Emodel(object):
 #%% Data
 
     def add_data(self, *datasets):
-        
+        data_added = False
         for dataset in datasets:
             if not dataset.isvalid:
                 raise Exception('invalid dataset')
@@ -242,6 +242,13 @@ class Emodel(object):
 
             if dtype in self.data.keys():
                 self.data[dtype].append(dataset)
+                if not data_added:
+                    # These quantities all depend on the complete observation set.
+                    self.reset_processed_data()
+                    self.reset_G()
+                    self.reset_solver()
+                    self.reset_solution()
+                    data_added = True
             else:
                 print('You passed {}, which is not in {} - ignored'.format(dtype, list(self.data.keys())))
             
@@ -272,7 +279,7 @@ class Emodel(object):
     @property
     def Cdinv(self):
         if self._Cdinv is None:
-            self._Cdinv = self.process_data()
+            self.process_data()
         return self._Cdinv
 
     def process_data(self):
@@ -296,11 +303,11 @@ class Emodel(object):
             for ds in self.data[dtype]: # loop through the datasets within each data type
                 iweights.append(ds.iweight)
         
+        iweight_scale = 1
         if np.max(iweights) != 1 and self.rescale_iweights:
             print('The provided iweights were re-scaled so max(iweights)=1')
-            iweights = np.array(iweights)/np.max(iweights)
+            iweight_scale = np.max(iweights)
         
-        ii = 0
         for dtype in self.data.keys(): # loop through data types
             for ds in self.data[dtype]: # loop through the datasets within each data type
                 # skip data points that are outside biggrid:
@@ -325,9 +332,9 @@ class Emodel(object):
 
                     self._d = np.hstack((self._d, np.hstack(ds.values)))
                     self._sw = np.hstack((self._sw, spatial_weight))
-                    self._iweight = np.hstack((self._iweight, np.ones(ds.values.size)*iweights[ii]))
+                    dataset_iweight = ds.iweight / iweight_scale
+                    self._iweight = np.hstack((self._iweight, np.ones(ds.values.size)*dataset_iweight))
                     self._Cdinv = np.hstack((self._Cdinv, 1/(error**2)))
-                    ii += 1
         self._w = self._sw * self._iweight * self._Cdinv # Combined error
 
     def change_parimeter_width(self, perimeter_width=10):
@@ -460,9 +467,13 @@ class Emodel(object):
             self.reg += reg
         else:
             self.reg = reg
+        self.reset_solver()
+        self.reset_solution()
 
     def reset_regularization(self):
         self.reg = None
+        self.reset_solver()
+        self.reset_solution()
 
 #%% Inverse problem
 
@@ -473,6 +484,7 @@ class Emodel(object):
         self.m_CF = self.solver.m
         if posterior:
             self.Cmpost = self.solver.Cmpost
+        self.reset_evaluator()
             
     @property
     def solver(self):
@@ -487,6 +499,13 @@ class Emodel(object):
     def reset_solver(self):
         self._solver = None
 
+    def reset_solution(self):
+        """Clear the current solution and quantities derived from it."""
+        self.m_CF = None
+        self.m_DF = None
+        self.Cmpost = None
+        self.reset_evaluator()
+
 #%% Inverse problem - Steady-state - Timeseries
 
     def solve_multiple_steady_state(self, times, **kwargs):
@@ -497,6 +516,8 @@ class Emodel(object):
         
         if kwargs.get('posterior') is True:
             self.P_CF_t = [None]*self.ntm
+        
+        r = []
         
         desc = kwargs.pop('desc', 'SS solver')
         for i, t in tqdm(enumerate(self.timesm), total=self.ntm, desc=desc):
@@ -512,13 +533,15 @@ class Emodel(object):
             
             # Run solver
             self.solve_steady_state(**kwargs)
+            r.append(self.solver.d - self.solver.G@self.solver.m)
             
-            self.m_CF_t[i] = self.m_CF
+            self.m_CF_t[i] = np.copy(self.m_CF)
             if kwargs.get('posterior') is True:
                 self.P_CF_t[i] = self.Cmpost
         
         self.m_CF = None
         self.Cmpost = None
+        return r
 
 #%% Inverse problem - Kalman
 
@@ -546,13 +569,14 @@ class Emodel(object):
             posterior = True
         kwargs['posterior'] = posterior
         
-        self.solve_multiple_steady_state(times, **kwargs)
+        r = self.solve_multiple_steady_state(times, **kwargs)
         
         self.m_CF_SS = self.m_CF_t        
         self.m_CF_t = None
         
         self.P_CF_SS = self.P_CF_t
         self.P_CF_t = None
+        return r
 
     def estimate_Q(self, 
                    m_CF_SS: Optional[Union[list[np.ndarray], np.ndarray]] = None,
@@ -629,6 +653,8 @@ class Emodel(object):
 
         # Matrix mapping m_DF to dBr/dt
         Bc_ = self.builder.dBrdt_matrix(dt=1) # dt set to 1 s, should be scaled in loop
+        Bs_old = 0
+        Bcd_old = 0
 
         # Start filter
         desc = kwargs.pop('desc', 'Kalman Filter')
@@ -647,13 +673,25 @@ class Emodel(object):
             # Scale Bc : mapping m_DF to dBr (dt*Br/dt)
             Bc = Bc_ * dt
             
+            c_factor = scipy.linalg.cho_factor(Bc.T.dot(Bc), overwrite_a=False, check_finite=False)
+            
             # Mapping of m_CF to Br at r=RI
-            Bs = self.builder._B_df_matrix_CF(r=RE)
+            #Bs = self.builder._B_df_matrix_CF(r=RE)
+            #_, _, Bs = np.split(Bs, 3)
+            #Bs = recond(Bs, cond=1e3, inflate=True)
+            
+            ## 22/12/2025
+            Bs = self.builder._B_df_matrix_CF(r=RE+110e3)            
             _, _, Bs = np.split(Bs, 3)
-            Bs = recond(Bs, cond=1e3, inflate=True)
+            if i == 0:
+                Bs_old = Bs
             
             # Mapping dm_CF to m_DF
-            Bcd = scipy.linalg.lstsq(Bc.T.dot(Bc), Bc.T.dot(Bs))[0]            
+            #Bcd = scipy.linalg.lstsq(Bc.T.dot(Bc), Bc.T.dot(Bs))[0]
+            #Bcd = scipy.linalg.solve(Bc.T.dot(Bc), Bc.T.dot(Bs))
+            Bcd = scipy.linalg.cho_solve(c_factor, Bc.T.dot(Bs), check_finite=False)
+            if i == 0:
+                Bcd_old = Bcd
             
             ################### Predict ###################
             # Initiate Kalman filter
@@ -690,24 +728,31 @@ class Emodel(object):
                     if dtype == 'db_ground_mag':
                         ## TODO: Does not take difference in Bs into account.
                         Hcs = self.G_CF.dot(Bs)
+                        Hcs_ = self.G_CF.dot(Bs_old) # new
                         H = 0 + Hcs
                     else:                    
                         Hcs = self.G_DF.dot(Bcd)
+                        Hcs_ = self.G_DF.dot(Bcd_old) # new
                         H = self.G_CF + Hcs
                     
                     # Correct data
-                    d_p = self.d + Hcs.dot(mst)
+                    #d_p = self.d + Hcs.dot(mst)
+                    d_p = self.d + Hcs_.dot(mst) # new
                     del Hcs
                     
                     # Run update
                     try:
-                        kf.update_MC(z=d_p, H=H, R=np.diag(1/self.w))
+                        #kf.update_MC(z=d_p, H=H, R=np.diag(1/self.w))
+                        kf.update_MC(z=d_p, H=H, R_inv=np.diag(self.w))
                     except:
                         raise ValueError(f'{dtype} failed inversion.')
                     
                     # Save update
                     kf_m.append(kf.x)
                     kf_P.append(kf.P)
+                    
+            Bs_old = Bs # new
+            Bcd_old = Bcd # new
             
             ################### Fuse modules ###################
             weights = np.array([1/np.trace(P) for P in kf_P])
@@ -740,6 +785,131 @@ class Emodel(object):
             Pst = dcopy(Pstp)
     
         self.rescale_iweights = True
+
+    def solve_kalman_2(self,
+                     A:     Optional[Union[list[np.ndarray], np.ndarray]]   = None,
+                     times: Optional[Union[list[int], list[float]]]         = None,
+                     Q_est: Optional[Union[list[np.ndarray], np.ndarray]]   = None,
+                     mst:   Optional[np.ndarray]                            = None,
+                     mstn:  Optional[np.ndarray]                            = None,
+                     Pst:   Optional[np.ndarray]                            = None,
+                     Pstn:  Optional[np.ndarray]                            = None,
+                     **kwargs):
+                
+        self.rescale_iweights = False
+                
+        # Set Q_est if provided
+        if Q_est is None and self.Q_est is None:
+            self.Q_est = np.zeros((self.n_CF, self.n_CF))
+        elif Q_est is not None:
+            self.Q_est = Q_est
+        
+        # Initial guess
+        if mst is None:
+            mst = self.m_CF_SS[0]
+        
+        if mstn is None:
+            mstn = self.m_CF_SS[0]
+
+        if Pst is None:
+            Pst = self.P_CF_SS[0]
+        
+        if Pstn is None:
+            Pstn = self.P_CF_SS[0]
+
+        # Allocate space        
+        
+        self.mss = np.zeros((self.n_CF, self.ntm))
+        self.Pss = np.zeros((self.n_CF, self.n_CF, self.ntm))
+        
+        self.mcs = np.zeros((self.n_CF, self.ntm))
+        self.Pcs = np.zeros((self.n_CF, self.n_CF, self.ntm))
+        
+        self.KF_weights = [] # Weight of each filter
+
+        # Matrix mapping m_DF to dBr/dt
+        Bc_ = self.builder.dBrdt_matrix(dt=1) # dt set to 1 s, should be scaled in loop
+        Bs_old = 0
+
+        # Start filter
+        desc = kwargs.pop('desc', 'New approach')
+        for i, t in tqdm(enumerate(self.timesm), total=self.ntm, desc=desc):
+            
+            ################### Prepare iteration ###################
+            # Fetch conductance. Many things (including data) will be reset.
+            tid = np.argmin(abs(np.array(self.timesc) - t))
+            self.clear_model(Hall_Pedersen_conductance = (self.hall_conductance_t[tid], self.pedersen_conductance_t[tid]),
+                             reset_reg = False)
+            
+            Bs = self.builder._B_df_matrix_CF(r=RE+110e3)
+            _, _, Bs = np.split(Bs, 3)
+            if i == 0:
+                Bs_old = Bs
+            Bsd = scipy.linalg.solve(Bs.T.dot(Bs), Bs.T)            
+            BsdBs = Bsd.dot(Bs_old)
+            Bs_old = Bs
+            
+            # Calculate dt for scaling of Bc_
+            if i < self.ntm-1:
+                dt = self.timesm[i+1]-self.timesm[i]                
+            
+            # Scale Bc : mapping m_DF to dBr (dt*Br/dt)
+            Bc = Bc_ * dt            
+            
+            BsdBc = Bsd.dot(Bc)
+            
+            ################### Predict ###################
+            
+            self.reset_data()
+            self.reset_processed_data()   
+            self.add_timeseries_subset(t)
+            
+            residual = self.d - self.G_CF@BsdBs@mst
+            
+            ################### Update ###################
+            
+            G_CF, G_DF = [], []
+            for dtype in self.timeseries.keys(): # loop through data types            
+                if len(self.timeseries[dtype]) == 0:
+                    continue # Skip empty
+                for timeseries in self.timeseries[dtype]: # loop through the datasets within each data type                    
+                
+                    # Fetch and add desired time-steps
+                    self.reset_data()
+                    self.reset_processed_data()                    
+                    self.add_data(timeseries.get_t_subset(t))
+                    
+                    # Calculate design matrices
+                    self.reset_G()
+                    
+                    if dtype == 'db_ground_mag':                        
+                        G_DF.append(self.G_CF.dot(Bc_))
+                        G_CF.append(np.zeros(G_CF[-1].shape))
+                    else:
+                        G_DF.append(self.G_DF)
+                        G_CF.append(self.G_CF)
+            G_CF = np.vstack(G_CF)
+            G_DF = np.vstack(G_DF)
+            
+            H = G_CF@BsdBc + G_DF
+            #H = self.G_CF@BsdBc + self.G_DF
+            
+            HTH = H.T@H
+            HTH += self.reg[0].lreg * np.median(np.diag(HTH)) * np.eye(HTH.shape[0])
+            mctp = scipy.linalg.solve(HTH, H.T@residual)
+    
+            ################### Extract ###################
+        
+            mstp = BsdBs@mst + BsdBc@mctp
+    
+            ################### Save ###################
+            self.mss[:, i] = mstp
+            
+            self.mcs[:, i] = mctp
+    
+            mst = dcopy(mstp)
+    
+        self.rescale_iweights = True
         
 #%% Evaluator
 
@@ -757,7 +927,8 @@ class Emodel(object):
 def lstsq_inv(var, var2=None, reg=0):
     if var2 is None:
         var2 = np.eye(var.shape[0])
-    return scipy.linalg.lstsq(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2, lapack_driver='gelsy')[0]
+    #return scipy.linalg.lstsq(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2, lapack_driver='gelsy')[0]
+    return scipy.linalg.solve(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2)
 
 def recond(X, cond=1e2, inflate=False, inv=False):
         U, s, Vh = scipy.linalg.svd(X)

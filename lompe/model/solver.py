@@ -1,7 +1,7 @@
 #%% Import 
 
 import numpy as np
-from scipy.linalg import lstsq
+from scipy.linalg import lstsq, cho_factor, cho_solve, solve_triangular
 
 #%% Check is GPU depedencies and hardware is available
 
@@ -39,6 +39,8 @@ class Solver(object):
         self.reg = reg
         self._LTL = None
         
+        self._c_factor = None
+        self._c_valid = None
         self._Cmpost = None
         self._Rm = None
         self.m = None
@@ -91,9 +93,12 @@ class Solver(object):
                 self._Cmpost = cp.asnumpy(cp.linalg.solve(cp.array(self.GTG), cp.array(np.eye(self.GTG.shape[0]))))
                 cp.get_default_memory_pool().free_all_blocks()
                 cp.cuda.Device().synchronize()
-                gc.collect()
+                gc.collect()            
+            elif self.c_valid:
+                inv_L = solve_triangular(self.c_factor[0], np.eye(self.c_factor[0].shape[0]), lower=self.c_factor[1])
+                self._Cmpost = inv_L.T @ inv_L
             else:
-                self._Cmpost = lstsq(self.GTG + self.LTL, np.eye(self.GTG.shape[0]), **self.kwargs)[0]
+                self._Cmpost = lstsq(self.GTG + self.LTL, np.eye(self.GTG.shape[0]), **self.kwargs)[0]                
         return self._Cmpost
     
     @property
@@ -102,11 +107,34 @@ class Solver(object):
             self._Rm = self.Cmpost.dot(self.GTG)
         return self._Rm
     
+    def get_c_factor(self):
+        try:
+            self._c_factor = cho_factor(self.GTG + self.LTL, overwrite_a=False, check_finite=False, lower=True)
+            self._c_valid = True
+        except:
+            self._c_valid = False
+    
+    @property
+    def c_valid(self):
+        if self._c_valid is None:
+            self.get_c_factor()
+        return self._c_valid
+    
+    @property
+    def c_factor(self):
+        if self._c_factor is None:
+            self.get_c_factor()
+        return self._c_factor
+    
     def solve_inverse_problem(self, posterior=False, **kwargs):
         self.use_gpu = kwargs.pop('use_gpu', self.use_gpu)        
+        
         if posterior:
             self.m = self.Cmpost.dot(self.GTd)
+        elif self.c_valid:
+            self.m = cho_solve(self.c_factor, self.GTd, check_finite=False)
         else:
             self.m = lstsq(self.GTG + self.LTL, self.GTd, **kwargs)[0]
+
                 
 

@@ -12,6 +12,15 @@ class Regularizer(object):
     def __init__(self, gH, builder=None, lreg=0, LTL=None, quantity='model', 
                  scale=True, derivative=None, dipole=None, epoch=2015, refh=110, 
                  lat_lim=None):
+        """Create a model- or FAC-based quadratic regularization matrix.
+
+        Derivatives are geographic when ``dipole`` is None. If ``dipole`` is
+        True, the grid coordinates are assumed to already be dipole
+        coordinates. If it is False, geographic derivatives are rotated into
+        quasi-dipole directions with Apex, matching the original Emodel
+        behavior. ``lat_lim`` tapers only east-west derivatives toward the
+        magnetic pole.
+        """
         
         self.lreg = lreg # Regularization parameter
         self.quantity = quantity # Quantity ti be regularized
@@ -40,9 +49,9 @@ class Regularizer(object):
             raise ValueError('No builder provided')
         
         # Check that LTL has known shape
-        if self.LTL is not None and self.LTL.shape[0] is not self.LTL.shape[1]:
+        if self.LTL is not None and self.LTL.shape[0] != self.LTL.shape[1]:
             raise ValueError('LTL has to be square')
-        if self.LTL is not None and self.LTL.shape[0] is not gH.size_E:
+        if self.LTL is not None and self.LTL.shape[0] != gH.size_E:
             raise ValueError('LTL does not have a known size')
         
         # Start by getting the right quantity
@@ -52,54 +61,63 @@ class Regularizer(object):
             if self.quantity == 'FAC':
                 L = builder.FAC_matrix_CF()
         
-        # Then determine derivative - mag=False
-        if self.LTL is None and self.derivative is not None and not self.mag:
-            if L.shape[1] is gH.size_J:
-                lat, lon = gH.lat_J.flatten(), gH.lon_J.flatten()
-                if derivative == 'ns':
-                    self.D = gH.Dn_J
-                else:
-                    self.D = gH.De_J
-                    
-            if L.shape[1] is gH.size_E:
-                lat, lon = gH.lat_E.flatten(), gH.lon_E.flatten()
-                if derivative == 'ns':
-                    self.D = gH.Dn_E
-                else:
-                    self.D = gH.De_E    
-
-        # Then determine derivative - mag=True
-        if self.LTL is None and self.derivative is not None and self.mag:
-            if L.shape[1] is gH.size_J:
+        # D acts on the rows of L: FAC is on grid_J and the model is on grid_E.
+        if self.LTL is None and self.derivative is not None:
+            if L.shape[0] == gH.size_J:
                 lat, lon = gH.lat_J.flatten(), gH.lon_J.flatten()
                 De, Dn = gH.De_J, gH.Dn_J
-            else:
+            elif L.shape[0] == gH.size_E:
                 lat, lon = gH.lat_E.flatten(), gH.lon_E.flatten()
                 De, Dn = gH.De_E, gH.Dn_E
-
-            apx = apexpy.Apex(epoch=self.epoch, refh=self.refh)
-            mlat, mlon = apx.geo2apex(lat, lon, self.refh)
-            f1, f2 = apx.basevectors_qd(lat, lon, self.refh)
-            f1 = f1/np.linalg.norm(f1, axis = 0)
-            f2 = f2/np.linalg.norm(f2, axis = 0)
-
-            if derivative == 'ns':
-                self.D = De2 * f2[0].reshape((-1, 1)) + Dn2 * f2[1].reshape((-1, 1))
             else:
-                self.D = De2 * f1[0].reshape((-1, 1)) + Dn2 * f1[1].reshape((-1, 1))
+                raise ValueError('Regularized quantity has an unknown grid size')
+
+            # With dipole coordinates the grid derivatives already point in
+            # magnetic east/north. dipole=None is the geographic mode.
+            if dipole is None or dipole is True:
+                self.D = Dn if derivative == 'ns' else De
+                derivative_lat = lat
+            else:
+                # Geographic grids use normalized QD base vectors to rotate
+                # their derivatives into magnetic east/north directions.
+                apx = apexpy.Apex(epoch=self.epoch, refh=self.refh)
+                mlat, _ = apx.geo2apex(lat, lon, self.refh)
+                f1, f2 = apx.basevectors_qd(lat, lon, self.refh)
+                f1 = f1 / np.linalg.norm(f1, axis=0)
+                f2 = f2 / np.linalg.norm(f2, axis=0)
+
+                if derivative == 'ns':
+                    self.D = De * f2[0].reshape((-1, 1)) \
+                           + Dn * f2[1].reshape((-1, 1))
+                else:
+                    self.D = De * f1[0].reshape((-1, 1)) \
+                           + Dn * f1[1].reshape((-1, 1))
+                derivative_lat = mlat
 
         # Apply latitude limit if requested
         if self.LTL is None and self.lat_lim is not None:
-            try:
-                a, b = ew_regularization_limit
-            except:
-                raise Exception('ew_regularization_limit should have two and only two values')
-            self.lat_w = lambda lat: np.where(lat < a, 1, np.where(lat > b, 0, (b - lat) / (b - a)))
-            
-            if self.mag:
-                self.D = self.D * lat_w(self.hemisphere * mlat).reshape((-1, 1))
-            else:
-                self.D = self.D * lat_w(self.hemisphere *  lat).reshape((-1, 1))
+            if derivative != 'ew':
+                raise ValueError('lat_lim can only be used with east-west regularization')
+            if not isinstance(self.lat_lim, (tuple, list, np.ndarray)) or len(self.lat_lim) != 2:
+                raise ValueError('lat_lim must contain two latitude values')
+
+            a, b = self.lat_lim
+            if not np.isscalar(a) or not np.isscalar(b) or not np.all(np.isfinite([a, b])):
+                raise ValueError('lat_lim values must be finite numbers')
+            if a >= b:
+                raise ValueError('lat_lim must increase from equatorward to poleward')
+
+            hemisphere = getattr(gH, 'hemisphere', None)
+            if hemisphere not in [-1, 1]:
+                raise ValueError('gH.hemisphere must be 1 or -1 when lat_lim is used')
+
+            signed_lat = hemisphere * np.asarray(derivative_lat)
+            lat_weight = np.where(
+                signed_lat < a,
+                1,
+                np.where(signed_lat > b, 0, (b - signed_lat) / (b - a)),
+            )
+            self.D = self.D * lat_weight.reshape((-1, 1))
 
         # Finally, combine
         if self.LTL is None:

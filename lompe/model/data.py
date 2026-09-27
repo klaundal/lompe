@@ -214,7 +214,10 @@ class Data(object):
 
         """
 
-        self.values  = np.array(self.values , ndmin = 2)[:, indices].squeeze()
+        if np.sum(indices) == 1:
+            self.values  = np.array(self.values , ndmin = 2)[:, indices]
+        else:
+            self.values  = np.array(self.values , ndmin = 2)[:, indices].squeeze()            
         if np.array(self.error, ndmin=2).shape[0] >= 2: # errors for each component
             self.error = self.error[:,indices]
         else:

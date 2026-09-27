@@ -9,7 +9,8 @@ from .solver import Solver
 def lstsq_inv(var, var2=None, reg=0):
     if var2 is None:
         var2 = np.eye(var.shape[0])
-    return scipy.linalg.lstsq(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2, lapack_driver='gelsy')[0]
+    #return scipy.linalg.lstsq(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2, lapack_driver='gelsy')[0]
+    return scipy.linalg.solve(var + reg*np.median(np.diag(var))*np.eye(var.shape[0]), var2)
 
 class KalmanFilter:
     def __init__(self, H, Q, R, Pt, Ptn, xt, xtn, A1=None, A2=None, reg=None):
@@ -53,7 +54,7 @@ class KalmanFilter:
         self.bx = self.A1.dot(self.xt) + self.A2.dot(self.xtn)
         self.bP = self.A1.dot(self.Pt).dot(self.A1.T) + self.A2.dot(self.Ptn).dot(self.A2.T) + self.Q
                 
-    def update_MC(self, z, H=None, R=None, reg=None):
+    def update_MC(self, z, H=None, R=None, R_inv=None, reg=None):
         
         if H is not None:
             self.H = H
@@ -62,17 +63,20 @@ class KalmanFilter:
         
         if R is not None:
             self.R = R
+            self.R_inv = lstsq_inv(self.R)
         if self.R is None:
-            raise ValueError('H has to be provided')
+            if R_inv is not None:
+                self.R_inv = R_inv
+            else:
+                raise ValueError('R has to be provided')
         
         if reg is not None:
             self.reg = reg
-        
-        R_inv = lstsq_inv(self.R)
+                
         bP_inv = lstsq_inv(self.bP)
 
-        GTG = self.H.T.dot(R_inv).dot(self.H) + bP_inv
-        GTd = self.H.T.dot(R_inv).dot(z) + bP_inv.dot(self.bx)
+        GTG = self.H.T.dot(self.R_inv).dot(self.H) + bP_inv
+        GTd = self.H.T.dot(self.R_inv).dot(z) + bP_inv.dot(self.bx)
         
         slv = Solver(GTG=GTG, GTd=GTd, reg=self.reg)
         slv.solve_inverse_problem(posterior=True)

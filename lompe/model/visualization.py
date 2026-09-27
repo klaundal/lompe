@@ -37,15 +37,16 @@ COLORSCALES_CF =  {'fac':        np.linspace(-1.95, 1.95, 40) * 1e-6 * 2,
                    'ground_mag': np.linspace(-980, 980, 50) * 1e-9 / 3, # upward component
                    'hall':       np.linspace(0, 20, 32), # mho
                    'pedersen':   np.linspace(0, 20, 32), # mho
-                   'joule' :     np.linspace(0, 30, 40)*1e-3
+                   'joule' :     np.linspace(0, 30, 40)*1e-3,
+                   'dA' : 5
                    }
 
 COLORSCALES_DF =  {'fac':        np.linspace(-.02, .02, 40) * 1e-6 * 2,
                    'ground_mag': np.linspace(-1, 1, 50) * 1e-9 / 3, # upward component
                    'joule':      np.linspace(0, 3, 40)*1e-3,
-                   'dbrdt':      np.linspace(-40, 40, 40)*1e-9
+                   'dbrdt':      np.linspace(-40, 40, 40)*1e-9,
+                   'dA': 1
                    }
-
 
 # Default color map:
 CMAP = plt.cm.magma
@@ -287,6 +288,7 @@ def plot_contour(ax, model, dtype, vertical = False, comp='CF', **kwargs):
             kwargs['cmap'] = CMAP
         if dtype == 'joule':
             kwargs['cmap'] = plt.cm.Reds
+            kwargs['cmap'] = plt.cm.PuOr_r
 
     if 'levels' not in kwargs.keys():
         if comp == 'DF':
@@ -423,7 +425,8 @@ def plot_potential(ax, model, **kwargs):
     A = model.ev.Phi()*1e-3
     A = A - A.min() - (A.max() - A.min())/2
     if 'levels' not in kwargs.keys():
-        dA = 5 # contour level step size in kV
+        dA = COLORSCALES_CF['dA']
+        #dA = 5 # contour level step size in kV
         kwargs['levels'] = np.r_[(A.min()//dA)*dA :(A.max()//dA)*dA + dA:dA]
     if 'colors' not in kwargs.keys():
         kwargs['colors'] = 'C0'
@@ -448,7 +451,8 @@ def plot_stream(ax, model, **kwargs):
     A = model.ev.W()*1e-3
     A = A - A.min() - (A.max() - A.min())/2
     if 'levels' not in kwargs.keys():
-        dA = 1 # contour level step size in kV
+        dA = COLORSCALES_DF['dA']
+        #dA = 1 # contour level step size in kV
         kwargs['levels'] = np.r_[(A.min()//dA)*dA :(A.max()//dA)*dA + dA:dA]
     if 'colors' not in kwargs.keys():
         kwargs['colors'] = 'C1'
@@ -478,7 +482,7 @@ def polarplot(ax, model, apex, time, dV = None, **clkw):
         keywords for plotting coastlines passed to Polarplot.coastlines()
     """
     
-    pax = Polarplot(ax, minlat = 50)
+    pax = Polarplot(ax, minlat = 35)
     cd = Dipole(apex.year)
 
     # coastlines
@@ -575,7 +579,8 @@ def lompeplot(model, figheight = 9, include_data = False, show_data_location= Fa
     if colorscales is not None:
         colorscales_CF = colorscales    
     
-    update_scales(quiverscales_CF, colorscales_CF, None, None)
+    #update_scales(quiverscales_CF, colorscales_CF, None, None)
+    update_scales(quiverscales_CF, colorscales_CF, quiverscales_DF, colorscales_DF)
     
     if induction:
         lompeplot_TD(model, figheight, 
@@ -859,7 +864,7 @@ def lompeplot_TD(model, figheight = 18, include_data = False, show_data_location
     # V and vpot and v
     # ---------
     ax = axes[0, 0]
-    plot_potential(ax, model, linewidts=lw)
+    plot_potential(ax, model, linewidths=lw)
     plot_quiver(ax, model, 'convection', comp='CF', color='tab:red')
     plot_quiver(ax, model, 'convection', comp='both')
     if show_data_location:
@@ -870,12 +875,13 @@ def lompeplot_TD(model, figheight = 18, include_data = False, show_data_location
     # W
     # ---------
     ax = axes[1, 0]
-    plot_stream(ax, model, linewidts=lw)
+    plot_stream(ax, model, linewidths=lw)
     plot_quiver(ax, model, 'convection', comp='DF')
     ax.set_title('W, V (ind)')    
     # Polarplot
     # ---------
-    polarplot(axes[2, 0], model, apex, time, dV = 5, **clkw)
+    if time != None:
+        polarplot(axes[2, 0], model, apex, time, dV = 5, **clkw)
     
     
     # Space magnetic field (pot)
